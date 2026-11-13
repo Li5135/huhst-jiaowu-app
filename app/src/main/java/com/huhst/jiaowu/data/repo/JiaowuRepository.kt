@@ -152,8 +152,11 @@ class JiaowuRepository(
                 terms = terms.ifEmpty { it.terms },
                 currentTermId = termId,
                 weekCalendar = weekCalendar,
-                sessions = sessions,
-                progresses = progresses,
+                // ⚠️ 解析出空列表很可能是「页面结构变了 / 被顶回登录页」，不是「本学期没课」。
+                // 无条件覆盖会把用户已经看惯的课表清空，下次还得等全量同步——
+                // 所以空解析一律保留原数据，只有真的解析出内容才替换。
+                sessions = sessions.ifEmpty { it.sessions },
+                progresses = progresses.ifEmpty { it.progresses },
                 grades = grades,
                 profile = if (profile.isEmpty) it.profile else profile,
                 lastSyncAt = System.currentTimeMillis(),

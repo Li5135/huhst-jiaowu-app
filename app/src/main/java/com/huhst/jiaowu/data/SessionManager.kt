@@ -16,10 +16,17 @@ import kotlinx.serialization.json.Json
 enum class SessionState {
     /** 尚未判定（冷启动中） */
     Unknown,
-    /** 未登录 */
+    /** 未登录（首次使用，或用户主动退出） */
     LoggedOut,
     /** 已登录 */
     LoggedIn,
+    /**
+     * 曾经登录过，但会话被服务端作废（过期 / 被踢）。
+     *
+     * 与 [LoggedOut] 的区别只在界面语义：这种情况下本地业务数据**仍然保留**，
+     * 登录页会用已记住的凭证自动重新登录，随后自动补一次同步。
+     */
+    Expired,
 }
 
 /**
@@ -132,11 +139,17 @@ class SessionManager(
         _state.value = SessionState.LoggedOut
     }
 
-    /** 仅标记会话失效（例如被踢下线），保留已记住的账号密码。 */
+    /**
+     * 仅标记会话失效（例如被踢下线、服务端 TTL 到期），保留已记住的账号密码。
+     *
+     * ⚠️ **不再清空业务数据**。会话过期是「临时状态」，不是「换了账号」：
+     * 以前这里顺手调用 `store.clearData()`，结果每次掉线都要重新全量同步，
+     * 用户看到的就是「隔一阵被踢、重登后课表一片空白、再等很久」。
+     * 数据只应在 [logout]（用户主动退出）时清理。
+     */
     suspend fun invalidate() {
         store.setSessionMarker(false)
-        store.clearData()
-        _state.value = SessionState.LoggedOut
+        _state.value = SessionState.Expired
     }
 
     suspend fun currentSettings(): AppSettings = store.settings.first()

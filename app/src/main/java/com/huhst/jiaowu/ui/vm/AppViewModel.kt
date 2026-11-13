@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,6 +50,19 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private val _sync = MutableStateFlow<SyncUi>(SyncUi.Idle)
     val sync: StateFlow<SyncUi> = _sync.asStateFlow()
 
+    /**
+     * 是否允许「会话过期后自动重登」。
+     *
+     * 正常为 true：过期时登录页用已记住的凭证静默重登，成功后自动重试同步。
+     * 若刚登录成功又立刻被判失效（服务端不认、或账号在别处登录），
+     * 自动重登会变成死循环 —— 这时置 false，退回让用户手动登一次。
+     */
+    private val _autoRelogin = MutableStateFlow(true)
+    val autoRelogin: StateFlow<Boolean> = _autoRelogin.asStateFlow()
+
+    /** 最近一次登录成功的时刻（elapsedRealtime），用于识别「一登录就失效」。 */
+    private var lastLoginAt = 0L
+
     init {
         viewModelScope.launch {
             container.cookieJar.restore()
@@ -56,18 +70,36 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
             // 冷启动校验：标记说「已登录」不代表会话真的还有效
             // （Cookie 可能过期、或曾被不完整地持久化）。
-            // 校验失败就退回登录页——那里已经能凭已记住的凭证自动重登。
+            // 校验失败只标记「过期」：本地数据保留，随后由登录页静默重登。
             if (container.session.state.value == SessionState.LoggedIn) {
                 val settings = container.store.currentSettings()
                 val probe = runCatching {
                     container.qzClient.fetch(settings, com.huhst.jiaowu.data.net.QzPaths.HOME)
                 }.getOrNull()
                 if (probe is com.huhst.jiaowu.data.net.FetchResult.SessionExpired) {
-                    android.util.Log.d("JiaowuSync", "冷启动校验失败（${probe.kind}），退回登录页")
-                    container.session.invalidate()
+                    android.util.Log.d("JiaowuSync", "冷启动校验失败（${probe.kind}），标记会话过期")
+                    onSessionExpired(probe.kind)
                 } else {
                     android.util.Log.d("JiaowuSync", "冷启动校验通过")
                 }
+            }
+        }
+
+        // 登录成功后自动补一次同步：
+        //  - 会话过期 → 静默重登成功 → 立刻重试刚才失败的那次同步；
+        //  - 首次登录 / 手动重登 → 不再需要用户自己点「同步」。
+        // 冷启动时状态由 Unknown 直接变 LoggedIn，因此不会触发（避免每次开 App 都全量拉一遍）。
+        viewModelScope.launch {
+            var previous = SessionState.Unknown
+            container.session.state.collect { state ->
+                if (state == SessionState.LoggedIn &&
+                    (previous == SessionState.LoggedOut || previous == SessionState.Expired)
+                ) {
+                    lastLoginAt = android.os.SystemClock.elapsedRealtime()
+                    _autoRelogin.value = true
+                    syncNow()
+                }
+                previous = state
             }
         }
     }
@@ -91,23 +123,34 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 )
 
                 is SyncOutcome.SessionExpired -> {
-                    android.util.Log.d(
-                        "JiaowuSync",
-                        "会话失效，层级=${outcome.kind}",
-                    )
-                    container.session.invalidate()
-                    SyncUi.Error(
-                        if (outcome.kind == LoginKind.Vpn) {
-                            "统一身份认证已失效，请重新登录"
-                        } else {
-                            "教务系统会话已失效，请重新登录"
-                        },
-                    )
+                    android.util.Log.d("JiaowuSync", "会话失效，层级=${outcome.kind}")
+                    onSessionExpired(outcome.kind)
+                    SyncUi.Idle
                 }
 
                 is SyncOutcome.Failure -> SyncUi.Error(outcome.reason)
             }
         }
+    }
+
+    /**
+     * 处理会话失效。
+     *
+     * 关键点：**只标记过期、不动本地数据**。数据由登录页静默重登后自动补同步，
+     * 期间旧课表/成绩依然可读。若刚登录成功就又失效，则关掉自动重登，
+     * 避免「登录 → 失效 → 再登录」的死循环。
+     */
+    private suspend fun onSessionExpired(kind: LoginKind) {
+        // lastLoginAt == 0 表示本次进程还没登录过（冷启动校验失败），
+        // 不能拿「开机时长」去比，否则刚开机就开 App 会被误判成死循环。
+        val justLoggedIn = lastLoginAt != 0L &&
+            android.os.SystemClock.elapsedRealtime() - lastLoginAt < RELOGIN_COOLDOWN_MS
+        _autoRelogin.value = !justLoggedIn
+        android.util.Log.d(
+            "JiaowuSync",
+            "会话失效（层级=$kind），保留本地数据；允许自动重登=${!justLoggedIn}",
+        )
+        container.session.invalidate()
     }
 
     fun dismissSyncMessage() {
@@ -192,6 +235,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     companion object {
+        /** 登录成功后的「冷却窗口」：窗口内再次失效就不再自动重登，避免死循环。 */
+        private const val RELOGIN_COOLDOWN_MS = 30_000L
+
         fun factory(container: AppContainer) = viewModelFactory {
             initializer { AppViewModel(container) }
         }

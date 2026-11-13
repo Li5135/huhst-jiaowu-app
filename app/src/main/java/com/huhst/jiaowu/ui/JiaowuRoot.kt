@@ -21,6 +21,8 @@ import com.huhst.jiaowu.ui.vm.AppViewModel
 fun JiaowuRoot(container: AppContainer) {
     val vm: AppViewModel = viewModel(factory = AppViewModel.factory(container))
     val session by vm.sessionState.collectAsStateWithLifecycle()
+    // 会话过期时由登录页静默重登；刚登录就又失效的情况下会关掉自动重登。
+    val autoRelogin by vm.autoRelogin.collectAsStateWithLifecycle()
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -29,6 +31,8 @@ fun JiaowuRoot(container: AppContainer) {
         when (session) {
             SessionState.Unknown -> LoadingPane(label = "正在准备…")
             SessionState.LoggedOut -> LoginScreen(container)
+            // 过期 ≠ 退出：本地数据还在，登录页自动用已记住的凭证重登并补同步。
+            SessionState.Expired -> LoginScreen(container, autoReconnect = autoRelogin)
             SessionState.LoggedIn -> MainScaffold(vm)
         }
     }

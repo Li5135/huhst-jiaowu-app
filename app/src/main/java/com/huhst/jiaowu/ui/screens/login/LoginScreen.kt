@@ -86,12 +86,15 @@ import com.huhst.jiaowu.di.AppContainer
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun LoginScreen(container: AppContainer) {
+fun LoginScreen(container: AppContainer, autoReconnect: Boolean = false) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val controller = remember(container) { LoginController(container, scope) }
     val state by controller.state.collectAsStateWithLifecycle()
 
     val saved = remember { controller.prefill() }
+
+    // 静默重登时用户可以选择中断（改网页登录 / 手动填），中断后不再自动推进。
+    var autoCancelled by rememberSaveable { mutableStateOf(false) }
 
     var ssoUser by rememberSaveable { mutableStateOf(saved.ssoUser) }
     var ssoPassword by rememberSaveable { mutableStateOf(saved.ssoPassword) }
@@ -139,6 +142,17 @@ fun LoginScreen(container: AppContainer) {
             webView = null
         }
     }
+
+    // 会话过期后的静默重登：不展示表单，直接显示「正在恢复登录」。
+    // 只有「已记住完整密码 + 流程尚未出错 / 尚未退回手动」时才这样做；
+    // 一旦失败（密码错、要验证码、页面改版）立刻回落到表单，不会把用户卡在进度页。
+    val autoBusy = autoReconnect && !autoCancelled && state.error == null && !state.webVisible &&
+        saved.ssoPassword.isNotBlank() &&
+        when (state.phase) {
+            LoginPhase.SsoForm, LoginPhase.SsoWorking -> true
+            LoginPhase.JwForm, LoginPhase.JwWorking -> saved.jwPassword.isNotBlank()
+            else -> false
+        }
 
     Box(Modifier.fillMaxSize()) {
         // 后台执行登录的 WebView。表单显示时它被不透明的表单层完全盖住；
@@ -239,6 +253,27 @@ fun LoginScreen(container: AppContainer) {
                         }
                     },
                     onManual = { controller.openManual() },
+                )
+            }
+        }
+
+        // 会话过期后的静默重登：直接盖住表单显示进度，
+        // 失败时会自动回落到下面的表单，不会把用户卡在这一页。
+        if (autoBusy) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                ReconnectPane(
+                    step = if (state.phase == LoginPhase.JwForm ||
+                        state.phase == LoginPhase.JwWorking
+                    ) 2 else 1,
+                    hint = state.hint,
+                    onManual = { controller.openManual() },
+                    onFallback = {
+                        autoCancelled = true
+                        controller.backToForm()
+                    },
                 )
             }
         }
@@ -467,6 +502,67 @@ private fun StepIndicator(current: Int) {
                     content = {},
                 )
             }
+        }
+    }
+}
+
+/**
+ * 会话过期后的静默重登界面。
+ *
+ * 不展示表单，避免用户以为自己「被强制退出」；同时给两条出路：
+ * 网页登录（验证码 / 改版时兜底）与手动填写。
+ */
+@Composable
+private fun ReconnectPane(
+    step: Int,
+    hint: String,
+    onManual: () -> Unit,
+    onFallback: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 32.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CircularProgressIndicator(modifier = Modifier.size(44.dp), strokeWidth = 3.dp)
+
+        Spacer(Modifier.height(24.dp))
+
+        Text(
+            text = "正在恢复登录",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        Text(
+            text = "登录状态已过期，正在用已记住的账号自动重新登录" +
+                "（第 $step 步，共 2 步）。本地课表仍然保留，登录完成后会自动刷新。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+
+        if (hint.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+
+        Spacer(Modifier.height(28.dp))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onManual) { Text("改用网页登录") }
+            TextButton(onClick = onFallback) { Text("手动填写") }
         }
     }
 }
