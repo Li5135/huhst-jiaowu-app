@@ -67,6 +67,8 @@ jobs:
           mkdir -p "$HOME/.android"
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$HOME/.android/debug.keystore"
           chmod 600 "$HOME/.android/debug.keystore"
+          echo "keystore 大小: $(stat -c %s "$HOME/.android/debug.keystore")"
+          echo "keystore sha256: $(sha256sum "$HOME/.android/debug.keystore" | cut -d' ' -f1)"
           echo "已使用 Secret 中的 debug.keystore 签名"
 
       - name: Warn about ephemeral debug key
@@ -118,7 +120,16 @@ jobs:
         shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          # 显式把签名注入 Gradle，避免 AGP 的 debug keystore 默认路径与本机不一致
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            ./gradlew :app:assembleRelease --no-daemon --stacktrace \
+              "-Pandroid.injected.signing.store.file=$HOME/.android/debug.keystore" \
+              "-Pandroid.injected.signing.store.password=android" \
+              "-Pandroid.injected.signing.key.alias=androiddebugkey" \
+              "-Pandroid.injected.signing.key.password=android"
+          else
+            ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          fi
 
       - name: Prepare APK
         shell: bash
@@ -129,9 +140,19 @@ jobs:
             find app/build/outputs -type f || true
             exit 1
           fi
-          cp "$APK" "HUHST-${{ steps.meta.outputs.version }}.apk"
-          ls -lh "HUHST-${{ steps.meta.outputs.version }}.apk"
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "HUHST-${{ steps.meta.outputs.version }}.apk" | head -n 5
+          OUT="HUHST-${{ steps.meta.outputs.version }}.apk"
+          cp "$APK" "$OUT"
+          ls -lh "$OUT"
+          SIGNED_SHA="$("$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$OUT" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n1)"
+          echo "APK 签名证书 SHA-256: $SIGNED_SHA"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            EXPECTED_SHA="$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android 2>/dev/null | sha256sum | cut -d' ' -f1)"
+            echo "Secret 中 debug.keystore 的证书 SHA-256: $EXPECTED_SHA"
+            if [ "$SIGNED_SHA" != "$EXPECTED_SHA" ]; then
+              echo "::error::APK 签名证书与 Secret 中的 debug.keystore 不一致（$SIGNED_SHA != $EXPECTED_SHA），这会导致无法覆盖安装"
+              exit 1
+            fi
+          fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
