@@ -37,7 +37,8 @@ fun CourseDetailScreen(
     navController: NavController,
 ) {
     val data by vm.data.collectAsStateWithLifecycle()
-    val session = data.sessions.firstOrNull { it.id == sessionId }
+    val session = (data.sessions + data.customSessions).firstOrNull { it.id == sessionId }
+    val isCustom = data.customSessions.any { it.id == sessionId }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -89,6 +90,7 @@ fun CourseDetailScreen(
                 DetailRow("周次", weekText(session.weeks))
                 if (session.credit.isNotBlank()) DetailRow("学分", session.credit)
                 if (session.courseType.isNotBlank()) DetailRow("课程性质", session.courseType)
+                if (isCustom) DetailRow("来源", "手动添加（长按课表可修改或删除）")
             }
         }
     }
@@ -128,7 +130,8 @@ private fun periodText(start: Int, end: Int): String =
     if (start == end) start.toString() else "$start-$end"
 
 private fun weekText(weeks: List<Int>): String {
-    if (weeks.isEmpty()) return "未提供"
+    // 空 weeks 在课表里就表示「每周都上」
+    if (weeks.isEmpty()) return "每周"
     val sorted = weeks.sorted()
     val sb = StringBuilder()
     var i = 0

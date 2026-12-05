@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.huhst.jiaowu.data.SessionState
 import com.huhst.jiaowu.data.model.AppData
 import com.huhst.jiaowu.data.model.AppSettings
+import com.huhst.jiaowu.data.model.CourseSession
 import com.huhst.jiaowu.data.model.NetChannel
 import com.huhst.jiaowu.data.net.LoginKind
 import com.huhst.jiaowu.data.repo.SyncOutcome
@@ -218,6 +219,28 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setCurrentTerm(termId: String) {
         viewModelScope.launch { container.repository.setCurrentTerm(termId) }
+    }
+
+    /** 新增或修改一门手动添加的课程。 */
+    fun saveCustomCourse(session: CourseSession) {
+        viewModelScope.launch {
+            container.store.updateData { data ->
+                data.copy(
+                    customSessions = data.customSessions.filterNot { it.id == session.id } + session,
+                )
+            }
+            _sync.value = SyncUi.Done("课程已保存")
+        }
+    }
+
+    /** 删除一门手动添加的课程。 */
+    fun deleteCustomCourse(id: String) {
+        viewModelScope.launch {
+            container.store.updateData { data ->
+                data.copy(customSessions = data.customSessions.filterNot { it.id == id })
+            }
+            _sync.value = SyncUi.Done("课程已删除")
+        }
     }
 
     fun clearCache() {

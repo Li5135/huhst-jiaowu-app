@@ -110,17 +110,42 @@ fun MainScaffold(vm: AppViewModel) {
                 // 而页面为了透出自定义背景是透明的，于是两页文字直接叠加成重影。
                 // 整屏位移让新旧两页始终**并排接力**（旧的滑出多少、新的就补进多少），
                 // 任一时刻只可能看到一页，同时保留前进/后退的方向感。
+                //
+                // 方向按**底部导航栏里的先后位置**决定：切到右边的 tab 从右侧进、
+                // 切到左边的 tab 从左侧进。不能一律「从右进」——否则从「课程表」
+                // 切到它左边的「其他功能」时，看起来是倒着走的。
+                // 二级页面没有位置可言，前进一律从右进、后退一律从左进。
                 enterTransition = {
-                    slideInHorizontally(tween(300)) { it }
+                    val dir = tabDirection(
+                        initialState.destination.route,
+                        targetState.destination.route,
+                        fallback = 1,
+                    )
+                    slideInHorizontally(tween(300)) { it * dir }
                 },
                 exitTransition = {
-                    slideOutHorizontally(tween(300)) { -it }
+                    val dir = tabDirection(
+                        initialState.destination.route,
+                        targetState.destination.route,
+                        fallback = 1,
+                    )
+                    slideOutHorizontally(tween(300)) { -it * dir }
                 },
                 popEnterTransition = {
-                    slideInHorizontally(tween(300)) { -it }
+                    val dir = tabDirection(
+                        initialState.destination.route,
+                        targetState.destination.route,
+                        fallback = -1,
+                    )
+                    slideInHorizontally(tween(300)) { it * dir }
                 },
                 popExitTransition = {
-                    slideOutHorizontally(tween(300)) { it }
+                    val dir = tabDirection(
+                        initialState.destination.route,
+                        targetState.destination.route,
+                        fallback = -1,
+                    )
+                    slideOutHorizontally(tween(300)) { -it * dir }
                 },
             ) {
             composable(Routes.MORE) { MoreScreen(vm, navController) }
@@ -157,6 +182,23 @@ fun MainScaffold(vm: AppViewModel) {
             }
             }
         }
+    }
+}
+
+/**
+ * 两个路由之间该往哪边滑。
+ *
+ * 返回值给「新页面从哪一侧进入」用：+1 = 从右侧进，-1 = 从左侧进。
+ * 只有两端都是底部导航的 tab 时才有「谁在左边」可言；
+ * 其他情况（进出二级页面）交给 [fallback]，保持前进/后退的常规方向。
+ */
+private fun tabDirection(from: String?, to: String?, fallback: Int): Int {
+    val fromIndex = TopDestination.entries.indexOfFirst { it.route == from }
+    val toIndex = TopDestination.entries.indexOfFirst { it.route == to }
+    return if (fromIndex >= 0 && toIndex >= 0) {
+        (toIndex - fromIndex).coerceIn(-1, 1)
+    } else {
+        fallback
     }
 }
 

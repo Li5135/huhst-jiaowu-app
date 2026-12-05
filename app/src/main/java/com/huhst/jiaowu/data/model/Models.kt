@@ -132,7 +132,15 @@ data class AppData(
     val terms: List<Term> = emptyList(),
     val currentTermId: String = "",
     val weekCalendar: WeekCalendar = WeekCalendar(),
+    /** 从教务系统同步来的课表。 */
     val sessions: List<CourseSession> = emptyList(),
+    /**
+     * 用户手动添加的课程（长按课表空白格添加）。
+     *
+     * 与 [sessions] 分开存：同步只会整块替换 [sessions]，
+     * 手加课程不会被下一次同步抹掉。
+     */
+    val customSessions: List<CourseSession> = emptyList(),
     val progresses: List<TeachingProgress> = emptyList(),
     val grades: List<Grade> = emptyList(),
     val profile: UserProfile = UserProfile(),
