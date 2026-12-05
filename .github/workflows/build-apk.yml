@@ -1,0 +1,153 @@
+name: Build APK
+
+# 触发方式：
+#   1. 推送形如 v1.0.5 的 tag —— 自动构建并把 APK 挂到同名 Release 上。
+#   2. 手动运行（Actions → Build APK → Run workflow）：
+#      - tag 留空：只构建当前分支，APK 作为 workflow artifact 上传，不发 Release；
+#      - tag 填 v1.0.4：检出该 tag 构建，并把 APK 补挂到已有 Release（用于补传丢失的安装包）。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要构建的发布 tag（如 v1.0.4）。留空则只构建当前分支，不发布 Release'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      # 可选：把本机 ~/.android/debug.keystore 做 base64 存进这个 Secret，
+      # 让 CI 用与本地一致的签名，老用户才能覆盖安装。
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      INPUT_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # tag 触发时用触发的 ref；手动指定 tag 时检出对应 tag；否则用当前分支
+          ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
+          echo "ANDROID_HOME=$ANDROID_HOME"
+
+      - name: Restore debug keystore
+        if: env.KEYSTORE_BASE64 != ''
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          echo "已使用 Secret 中的 debug.keystore 签名"
+
+      - name: Warn about ephemeral debug key
+        if: env.KEYSTORE_BASE64 == ''
+        shell: bash
+        run: |
+          echo "::warning::未配置 Secret ANDROID_DEBUG_KEYSTORE_BASE64，将使用 runner 临时生成的 debug key 签名；这样打出的 APK 无法覆盖安装旧版本。"
+
+      - name: Read app version
+        id: meta
+        shell: bash
+        run: |
+          VERSION="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n1)"
+          VERSION_CODE="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' app/build.gradle.kts | head -n1)"
+          TAG=""
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; fi
+          if [ -n "$INPUT_TAG" ]; then TAG="$INPUT_TAG"; fi
+
+          if [ -z "$VERSION" ]; then
+            echo "::error::无法从 app/build.gradle.kts 解析 versionName"
+            exit 1
+          fi
+          if [ -n "$TAG" ] && [ "v$VERSION" != "$TAG" ]; then
+            echo "::error::tag '$TAG' 与 versionName '$VERSION' 不一致（应为 v$VERSION）。请先改版本号再打 tag。"
+            exit 1
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Fall back to official Gradle distribution
+        shell: bash
+        run: |
+          # 仓库默认用腾讯云镜像；GitHub runner 在海外，镜像不可用时切回官方源
+          URL="$(sed -n 's/^distributionUrl=//p' gradle/wrapper/gradle-wrapper.properties | sed 's#\\:#:#g')"
+          echo "gradle distribution: $URL"
+          if ! curl -fsIL --max-time 20 "$URL" > /dev/null; then
+            echo "::warning::Gradle 镜像不可达，切换到 services.gradle.org"
+            sed -i 's#mirrors.cloud.tencent.com/gradle/#services.gradle.org/distributions/#' gradle/wrapper/gradle-wrapper.properties
+          fi
+
+      - name: Build release APK
+        shell: bash
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Prepare APK
+        shell: bash
+        run: |
+          APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::未找到 $APK"
+            find app/build/outputs -type f || true
+            exit 1
+          fi
+          cp "$APK" "HUHST-${{ steps.meta.outputs.version }}.apk"
+          ls -lh "HUHST-${{ steps.meta.outputs.version }}.apk"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "HUHST-${{ steps.meta.outputs.version }}.apk" | head -n 5
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HUHST-${{ steps.meta.outputs.version }}
+          path: HUHST-${{ steps.meta.outputs.version }}.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish release asset
+        if: steps.meta.outputs.tag != ''
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          APK="HUHST-${{ steps.meta.outputs.version }}.apk"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG 已存在，覆盖上传 $APK"
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            echo "创建 Release $TAG 并上传 $APK"
+            gh release create "$TAG" "$APK" --title "$TAG" --generate-notes
+          fi
+          echo "### 已发布 $APK → Release $TAG" >> "$GITHUB_STEP_SUMMARY"

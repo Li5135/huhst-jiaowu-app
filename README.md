@@ -74,6 +74,27 @@
 `release` 目前复用 debug 签名，目的是让 `assembleRelease` 开箱可用。
 **正式对外分发前请换成自己的 keystore**（`app/build.gradle.kts` 的 `signingConfigs`）。
 
+### 用 GitHub Actions 打包
+
+仓库自带 `.github/workflows/build-apk.yml`，不用本地装 JDK / SDK 也能出包：
+
+- **打 tag 自动发布**：改好 `versionName` 并提交后，`git tag v1.0.5 && git push origin v1.0.5`。
+  Actions 检出该 tag、构建 `assembleRelease`，并把 `HUHST-1.0.5.apk` 挂到同名 Release。
+  若 tag 与 `versionName` 对不上，流程会直接失败，避免发出错版本。
+- **手动运行**：Actions → *Build APK* → *Run workflow*。
+  `tag` 留空只构建当前分支，APK 在 run 页面的 Artifacts 里下载；
+  填 `v1.0.4` 可检出旧 tag 并把 APK 补传到已有 Release（用来补传丢失的安装包）。
+
+CI 的签名必须和本地一致，否则新 APK 无法覆盖安装旧版本。把本机的 debug keystore 存成仓库 Secret：
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\.android\debug.keystore")) | Set-Clipboard
+```
+
+粘贴到 Settings → Secrets and variables → Actions → New repository secret，名字用
+`ANDROID_DEBUG_KEYSTORE_BASE64`。没配置时 CI 会用 runner 临时生成的 debug key，
+打出的包签名与旧版不同（只能卸载重装）。
+
 ---
 
 ## 架构
